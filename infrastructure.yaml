@@ -1,0 +1,713 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'TechMart Infrastructure FIXED: NAT Configured & Dummy Image for Initial Deploy'
+
+Parameters:
+  LabRoleArn:
+    Type: String
+    Default: 'arn:aws:iam::934029856468:role/LabRole-MachineLearning'
+    Description: 'The ARN of the existing IAM Role to be used for resources.'
+  NatInstanceAmiId:
+    Type: String
+    Default: 'ami-0015c0130d6cc5da7'
+    Description: 'AMI ID for the NAT Instance'
+  LambdaCodeBucket:
+    Type: String
+    Default: 'tech-mart-infra-templates-fardhan'
+    Description: 'Name of the S3 bucket containing Lambda ZIPs and Glue Scripts.'
+  PredictionZipKey:
+    Type: String
+    Default: 'prediction.zip'
+  ForecastingZipKey:
+    Type: String
+    Default: 'forecasting.zip'
+
+Resources:
+  # ==============================================================================
+  # 1. NETWORKING RESOURCES
+  # ==============================================================================
+  TechMartVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 30.2.0.0/20
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: techmart-jakarta-fardhanrasya
+
+  TechMartVPCIPv6:
+    Type: AWS::EC2::VPCCidrBlock
+    Properties:
+      VpcId: !Ref TechMartVPC
+      AmazonProvidedIpv6CidrBlock: true
+
+  TechMartIGW:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: techmart-igw
+
+  TechMartIGWAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref TechMartVPC
+      InternetGatewayId: !Ref TechMartIGW
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    DependsOn: TechMartVPCIPv6
+    Properties:
+      VpcId: !Ref TechMartVPC
+      CidrBlock: 30.2.0.0/25
+      AvailabilityZone: !Select [ 0, !GetAZs '' ]
+      AssignIpv6AddressOnCreation: true
+      Ipv6CidrBlock: !Select [ 0, !Cidr [ !Select [ 0, !GetAtt TechMartVPC.Ipv6CidrBlocks ], 4, 64 ]]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: techmart-public-subnet-1
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    DependsOn: TechMartVPCIPv6
+    Properties:
+      VpcId: !Ref TechMartVPC
+      CidrBlock: 30.2.2.0/25
+      AvailabilityZone: !Select [ 1, !GetAZs '' ]
+      AssignIpv6AddressOnCreation: true
+      Ipv6CidrBlock: !Select [ 1, !Cidr [ !Select [ 0, !GetAtt TechMartVPC.Ipv6CidrBlocks ], 4, 64 ]]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: techmart-public-subnet-2
+
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    DependsOn: TechMartVPCIPv6
+    Properties:
+      VpcId: !Ref TechMartVPC
+      CidrBlock: 30.2.1.0/25
+      AvailabilityZone: !Select [ 0, !GetAZs '' ]
+      AssignIpv6AddressOnCreation: true
+      Ipv6CidrBlock: !Select [ 2, !Cidr [ !Select [ 0, !GetAtt TechMartVPC.Ipv6CidrBlocks ], 4, 64 ]]
+      Tags:
+        - Key: Name
+          Value: techmart-private-subnet-1
+
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    DependsOn: TechMartVPCIPv6
+    Properties:
+      VpcId: !Ref TechMartVPC
+      CidrBlock: 30.2.3.0/25
+      AvailabilityZone: !Select [ 1, !GetAZs '' ]
+      AssignIpv6AddressOnCreation: true
+      Ipv6CidrBlock: !Select [ 3, !Cidr [ !Select [ 0, !GetAtt TechMartVPC.Ipv6CidrBlocks ], 4, 64 ]]
+      Tags:
+        - Key: Name
+          Value: techmart-private-subnet-2
+
+  LBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: techmart-sg-lb
+      GroupDescription: Enable HTTP/HTTPS access for Load Balancer
+      VpcId: !Ref TechMartVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+
+  NatSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: techmart-sg-nat
+      GroupDescription: Allow internal VPC traffic to pass through NAT
+      VpcId: !Ref TechMartVPC
+      SecurityGroupIngress:
+        # Izinkan SEMUA trafik dari dalam VPC (CIDR 30.2.0.0/20)
+        - IpProtocol: -1  # -1 artinya All Protocols
+          FromPort: -1
+          ToPort: -1
+          CidrIp: 30.2.0.0/20 
+      SecurityGroupEgress:
+        # Izinkan NAT ngirim ke mana aja (Internet)
+        - IpProtocol: -1
+          FromPort: -1
+          ToPort: -1
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: -1
+          FromPort: -1
+          ToPort: -1
+          CidrIpv6: ::/0
+
+  AppsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: techmart-sg-apps
+      GroupDescription: Enable application access on port 80
+      VpcId: !Ref TechMartVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0 # Idealnya dibatasi ke SG LB, tapi 0.0.0.0/0 oke untuk LKS biar ga pusing
+
+  # Added UserData to Configure NAT
+  # Tapi apakah juri sudah mempersiapkan ami nat instance? kalo udah berarti gak usah konfig lagi
+  NatInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: t3.micro
+      ImageId: !Ref NatInstanceAmiId
+      SubnetId: !Ref PublicSubnet1
+      SecurityGroupIds:
+        - !Ref NatSecurityGroup
+      SourceDestCheck: false
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          yum install iptables-services -y
+          systemctl enable iptables
+          systemctl start iptables
+          echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/custom-ip-forwarding.conf
+          sysctl -p /etc/sysctl.d/custom-ip-forwarding.conf
+          /sbin/iptables -t nat -A POSTROUTING -o ens5 -j MASQUERADE
+          /sbin/iptables -F FORWARD
+          service iptables save
+      Tags:
+        - Key: Name
+          Value: techmart-nat-instance
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref TechMartVPC
+      Tags:
+        - Key: Name
+          Value: techmart-public-rt
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref TechMartVPC
+      Tags:
+        - Key: Name
+          Value: techmart-private-rt
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: TechMartIGWAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref TechMartIGW
+
+  PublicRouteIPv6:
+    Type: AWS::EC2::Route
+    DependsOn: TechMartIGWAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationIpv6CidrBlock: ::/0  # Ini artinya "All IPv6 Traffic"
+      GatewayId: !Ref TechMartIGW
+
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      InstanceId: !Ref NatInstance
+
+  PrivateRouteIPv6:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationIpv6CidrBlock: ::/0
+      InstanceId: !Ref NatInstance
+
+  PublicSubnet1Assoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet1
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnet2Assoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet2
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateSubnet1Assoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet1
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnet2Assoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet2
+      RouteTableId: !Ref PrivateRouteTable
+
+  # ==============================================================================
+  # 2. STORAGE RESOURCES
+  # ==============================================================================
+  TechMartS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: techmart-ml-jakarta-fardhanrasya
+      LifecycleConfiguration:
+        Rules:
+          - Id: ModelsLifecycle
+            Prefix: models/
+            Status: Enabled
+            Transitions:
+              - StorageClass: STANDARD_IA
+                TransitionInDays: 30
+            ExpirationInDays: 365
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+
+  TechMartBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref TechMartS3Bucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PublicReadAccessRawAndModels
+            Effect: Allow
+            Principal: "*"
+            Action: "s3:GetObject"
+            Resource:
+              - !Sub "arn:aws:s3:::${TechMartS3Bucket}/raw-data/*"
+              - !Sub "arn:aws:s3:::${TechMartS3Bucket}/models/*"
+
+  ProductEmbeddingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ProductEmbeddings
+      AttributeDefinitions:
+        - AttributeName: product_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: product_id
+          KeyType: HASH
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+
+  UserInteractionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: UserInteractions
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+        - AttributeName: timestamp
+          KeyType: RANGE
+      ProvisionedThroughput:
+        ReadCapacityUnits: 10
+        WriteCapacityUnits: 10
+
+  UserRecommendationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: UserRecommendations
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+
+  # ==============================================================================
+  # 3. ETL & ML RESOURCES
+  # ==============================================================================
+  TechMartGlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: techmart_database
+
+  TechMartGlueCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: techmart-crawler
+      Role: !Ref LabRoleArn
+      DatabaseName: !Ref TechMartGlueDatabase
+      Targets:
+        S3Targets:
+          - Path: !Sub "s3://${TechMartS3Bucket}/raw-data/"
+
+  TechMartGlueJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: techmart-etl-job
+      Role: !Ref LabRoleArn
+      Command:
+        Name: glueetl
+        ScriptLocation: !Sub "s3://${LambdaCodeBucket}/script.py"
+      GlueVersion: "3.0"
+
+  TechMartNotebookInstance:
+    Type: AWS::SageMaker::NotebookInstance
+    Properties:
+      NotebookInstanceName: techmart-ml-jakarta-fardhanrasya
+      InstanceType: ml.t3.medium
+      RoleArn: !Ref LabRoleArn
+
+  # ==============================================================================
+  # 4. SERVERLESS RESOURCES
+  # ==============================================================================
+  # TechMartLambdaLayer:
+  #   Type: AWS::Lambda::LayerVersion
+  #   Properties:
+  #     LayerName: techmart-shared-layer
+  #     Description: 'Shared dependencies for TechMart Lambda functions (boto3, etc.)'
+  #     Content:
+  #       S3Bucket: !Ref LambdaCodeBucket
+  #       S3Key: !Ref LayerZipKey
+  #     CompatibleRuntimes:
+  #       - python3.13
+
+  PredictionFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: techmart-ml-prediction
+      Runtime: python3.13
+      Handler: lambda_function.lambda_handler
+      Role: !Ref LabRoleArn
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref PredictionZipKey
+      # Layers:
+      #   - !Ref TechMartLambdaLayer
+      Environment:
+        Variables:
+          MODEL_BUCKET: !Ref TechMartS3Bucket
+          MODEL_KEY: "models/hybrid_model.pkl"
+          USERS_TABLE: "techmart-users"
+          PRODUCTS_TABLE: !Ref ProductEmbeddingsTable
+
+  ForecastingFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: techmart-ml-forecasting
+      Runtime: python3.13
+      Handler: lambda_function.lambda_handler
+      Role: !Ref LabRoleArn
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref ForecastingZipKey
+      # Layers:
+      #   - !Ref TechMartLambdaLayer
+      Environment:
+        Variables:
+          FORECASTING_MODEL_BUCKET: !Ref TechMartS3Bucket
+          FORECASTING_MODEL_KEY: "models/hybrid_model.pkl"
+          PRODUCT_EMBEDDINGS_TABLE: !Ref ProductEmbeddingsTable
+          SALES_HISTORY_TABLE: "SalesHistory"
+          USER_INTERACTIONS_TABLE: !Ref UserInteractionsTable
+
+  TechMartApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: techmart-ml-api
+      EndpointConfiguration:
+        Types: [REGIONAL]
+
+  PredictionsResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !GetAtt TechMartApi.RootResourceId
+      PathPart: predictions
+      RestApiId: !Ref TechMartApi
+
+  ForecastsResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !GetAtt TechMartApi.RootResourceId
+      PathPart: forecasts
+      RestApiId: !Ref TechMartApi
+
+  PredictionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      HttpMethod: POST
+      ResourceId: !Ref PredictionsResource
+      RestApiId: !Ref TechMartApi
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${PredictionFunction.Arn}/invocations"
+
+  ForecastsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      HttpMethod: POST
+      ResourceId: !Ref ForecastsResource
+      RestApiId: !Ref TechMartApi
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ForecastingFunction.Arn}/invocations"
+
+  PredictionFunctionInvokePerm:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref PredictionFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${TechMartApi}/*/POST/predictions"
+
+  ForecastingFunctionInvokePerm:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ForecastingFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${TechMartApi}/*/POST/forecasts"
+
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: [PredictionsMethod, ForecastsMethod]
+    Properties:
+      RestApiId: !Ref TechMartApi
+
+  ApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      DeploymentId: !Ref ApiDeployment
+      RestApiId: !Ref TechMartApi
+      StageName: prod
+
+  TechMartApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    Properties:
+      Name: techmart-api-key
+      Enabled: true
+
+  TechMartUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    Properties:
+      UsagePlanName: techmart-usage-plan
+      ApiStages:
+        - ApiId: !Ref TechMartApi
+          Stage: !Ref ApiStage
+
+  TechMartUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref TechMartApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref TechMartUsagePlan
+
+  # ==============================================================================
+  # 5. CONTAINERS RESOURCES
+  # ==============================================================================
+  TechMartECR:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: techmart-ecr-jakarta-fardhanrasya
+
+  # [FIX 3] Log Group Created Explicitly
+  TechMartLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/ecs/techmart-cluster-jakarta-fardhanrasya"
+      RetentionInDays: 14
+
+  TechMartALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: techmart-alb-fardhan
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - !Ref PublicSubnet1
+        - !Ref PublicSubnet2
+      SecurityGroups:
+        - !Ref LBSecurityGroup
+
+  TargetGroupBlue:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: techmart-tg-blue
+      TargetType: ip
+      Port: 80             
+      Protocol: HTTP
+      VpcId: !Ref TechMartVPC
+      HealthCheckPath: /   
+      Matcher:
+        HttpCode: '200'
+
+  TargetGroupGreen:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: techmart-tg-green
+      TargetType: ip
+      Port: 80             
+      Protocol: HTTP
+      VpcId: !Ref TechMartVPC
+      HealthCheckPath: /   
+      Matcher:
+        HttpCode: '200'
+
+  ALBListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref TechMartALB
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroupBlue
+
+  TechMartCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: techmart-cluster-jakarta-fardhanrasya
+      CapacityProviders:
+        - FARGATE
+        - FARGATE_SPOT
+
+  TechMartTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: techmart-task-jakarta-fardhanrasya
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: '512'
+      Memory: '1024'
+      ExecutionRoleArn: !Ref LabRoleArn
+      TaskRoleArn: !Ref LabRoleArn
+      ContainerDefinitions:
+        - Name: techmart-container
+          # [FIX 2] Gunakan PUBLIC image dulu (dummy) biar stack gak gagal
+          # Nanti update pake CodeDeploy ke image ECR
+          Image: public.ecr.aws/nginx/nginx:latest 
+          PortMappings:
+            - ContainerPort: 80 
+          Essential: true
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref TechMartLogGroup
+              awslogs-region: !Ref "AWS::Region"
+              awslogs-stream-prefix: ecs
+
+  TechMartService:
+    Type: AWS::ECS::Service
+    DependsOn: ALBListener
+    Properties:
+      ServiceName: techmart-service-jakarta-fardhanrasya
+      Cluster: !Ref TechMartCluster
+      TaskDefinition: !Ref TechMartTaskDef
+      LaunchType: FARGATE
+      DeploymentController:
+        Type: CODE_DEPLOY
+      DesiredCount: 1
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets:
+            - !Ref PrivateSubnet1
+            - !Ref PrivateSubnet2
+          SecurityGroups:
+            - !Ref AppsSecurityGroup
+          AssignPublicIp: DISABLED
+      LoadBalancers:
+        - ContainerName: techmart-container
+          ContainerPort: 80
+          TargetGroupArn: !Ref TargetGroupBlue
+
+  TechMartCodeDeployApp:
+    Type: AWS::CodeDeploy::Application
+    Properties:
+      ApplicationName: techmart-codedeploy-app-jakarta-fardhanrasya
+      ComputePlatform: ECS
+
+  TechMartDeploymentGroup:
+    Type: AWS::CodeDeploy::DeploymentGroup
+    Properties:
+      ApplicationName: !Ref TechMartCodeDeployApp
+      DeploymentGroupName: techmart-deployment-group-jakarta-fardhanrasya
+      ServiceRoleArn: !Ref LabRoleArn
+      DeploymentStyle:
+        DeploymentType: BLUE_GREEN
+        DeploymentOption: WITH_TRAFFIC_CONTROL
+      BlueGreenDeploymentConfiguration:
+        TerminateBlueInstancesOnDeploymentSuccess:
+          Action: TERMINATE
+          TerminationWaitTimeInMinutes: 5
+        DeploymentReadyOption:
+          ActionOnTimeout: CONTINUE_DEPLOYMENT
+      LoadBalancerInfo:
+        TargetGroupPairInfoList:
+          - TargetGroups:
+              - Name: !GetAtt TargetGroupBlue.TargetGroupName
+              - Name: !GetAtt TargetGroupGreen.TargetGroupName
+            ProdTrafficRoute:
+              ListenerArns:
+                - !Ref ALBListener
+      ECSServices:
+        - ClusterName: !Ref TechMartCluster
+          ServiceName: !GetAtt TechMartService.Name
+
+  # ==============================================================================
+  # 6. NOTIFICATIONS RESOURCES
+  # ==============================================================================
+  TechMartSNSTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: techmart-sns-jakarta-fardhanrasya
+
+  TechMartSNSSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref TechMartSNSTopic
+      Protocol: email
+      Endpoint: fardhanrasya@gmail.com
+
+Outputs:
+  VPCId:
+    Description: VPC ID
+    Value: !Ref TechMartVPC
+  ALBDNSName:
+    Description: Application Load Balancer DNS Name
+    Value: !GetAtt TechMartALB.DNSName
+  ECRRepositoryUri:
+    Description: ECR Repository URI
+    Value: !GetAtt TechMartECR.RepositoryUri
+  ApiKeyId:
+    Description: API Gateway Key ID
+    Value: !Ref TechMartApiKey
+  TechMartS3BucketName:
+    Value: !Ref TechMartS3Bucket
+  ProductEmbeddingsTableName:
+    Value: !Ref ProductEmbeddingsTable
+  UserInteractionsTableName:
+    Value: !Ref UserInteractionsTable

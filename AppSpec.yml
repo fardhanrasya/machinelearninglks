@@ -1,0 +1,17 @@
+version: 0.0
+Resources:
+  - TargetService:
+      Type: AWS::ECS::Service
+      Properties:
+        TaskDefinition: arn:aws:ecs:us-east-1:934029856468:task-definition/techmart-ecs:2
+        LoadBalancerInfo:
+          ContainerName: "techmart-container"
+          ContainerPort: 80
+        PlatformVersion: "LATEST"
+        NetworkConfiguration:
+          AwsvpcConfiguration:
+            Subnets: 
+              - "subnet-080a0e046c5e52d13" # Replace with your subnet IDs
+              - "subnet-06151ae62e3bb0856"
+            SecurityGroups:
+              - "sg-032d3eff5d42b5b91" # Replace with your security group ID

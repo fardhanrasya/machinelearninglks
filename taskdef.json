@@ -1,0 +1,73 @@
+{
+  "family": "techmart-ecs",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "512",
+  "memory": "1024",
+  "executionRoleArn": "arn:aws:iam::934029856468:role/LabRole-MachineLearning",
+  "taskRoleArn": "arn:aws:iam::934029856468:role/LabRole-MachineLearning",
+  "containerDefinitions": [
+    {
+      "name": "techmart-container",
+      "image": "934029856468.dkr.ecr.us-east-1.amazonaws.com/techmart-ecr-jakarta-fardhanrasya:latest",
+      "essential": true,
+      "portMappings": [
+        {
+          "containerPort": 80,
+          "protocol": "tcp"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/techmart-cluster-jakarta-fardhanrasya",
+          "awslogs-region": "us-east-1",
+          "awslogs-stream-prefix": "ecs"
+        }
+      },
+      "environment": [
+        {
+          "name": "PREDICTION_API_URL",
+          "value": "https://wzlsnhwx64.execute-api.us-east-1.amazonaws.com/prod/predictions"
+        },
+        {
+          "name": "FORECAST_API_URL",
+          "value": "https://wzlsnhwx64.execute-api.us-east-1.amazonaws.com/prod/forecasts"
+        },
+        {
+          "name": "API_GATEWAY_KEY",
+          "value": "MP4yqJ9Ht63ZYEeReGSUwlQ147IURu16dHgkTie0"
+        },
+        {
+          "name": "FLASK_HOST",
+          "value": "0.0.0.0"
+        },
+        {
+          "name": "FLASK_PORT",
+          "value": "80"
+        },
+        {
+          "name": "FLASK_DEBUG",
+          "value": "true"
+        }
+      ],
+      "cpu": 512,
+      "memory": 1024,
+      "memoryReservation": 512
+    }
+  ],
+  "tags": [
+    {
+      "key": "Environment",
+      "value": "production"
+    },
+    {
+      "key": "Application",
+      "value": "techmart"
+    },
+    {
+      "key": "Cluster",
+      "value": "technomlecs"
+    }
+  ]
+}
